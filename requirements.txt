@@ -1,0 +1,2 @@
+# METAR/TAF Decoder - No external dependencies required
+# This is a pure Python parser using only standard library
