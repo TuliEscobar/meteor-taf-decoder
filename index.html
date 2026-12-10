@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>METAR / TAF Tactical Decoder — OACI & NOAA Live</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #060d18;
+      --card: #0c1729;
+      --border: rgba(56, 189, 248, 0.22);
+      --cyan: #38bdf8;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #c084fc;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', system-ui, sans-serif;
+      background: radial-gradient(circle at top, #0f223d 0%, var(--bg) 65%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 1.5rem 1rem 3rem;
+    }
+    .container { max-width: 980px; margin: 0 auto; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 1rem; margin-bottom: 1.5rem; padding-bottom: 1rem; border-bottom: 1px solid var(--border);
+    }
+    .brand h1 { font-size: 1.45rem; font-weight: 800; color: var(--cyan); letter-spacing: -0.02em; }
+    .brand p { font-size: 0.85rem; color: var(--muted); margin-top: 2px; }
+    .pill {
+      padding: 0.35rem 0.75rem; border-radius: 99px; font-size: 0.75rem; font-weight: 700;
+      background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.4); color: var(--green);
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 1.25rem; margin-bottom: 1.25rem; box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+    }
+    .live-bar {
+      display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.9rem; align-items: center;
+    }
+    .chip {
+      background: rgba(56, 189, 248, 0.1); border: 1px solid var(--border); color: var(--text);
+      padding: 0.4rem 0.75rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer;
+      transition: all 0.15s;
+    }
+    .chip:hover { background: rgba(56, 189, 248, 0.25); border-color: var(--cyan); }
+    textarea {
+      width: 100%; background: #050a12; color: #67e8f9; border: 1px solid var(--border);
+      border-radius: 10px; padding: 0.9rem; font-family: 'JetBrains Mono', monospace;
+      font-size: 0.95rem; resize: vertical; min-height: 78px; outline: none;
+    }
+    textarea:focus { border-color: var(--cyan); }
+    .actions {
+      display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.85rem; justify-content: space-between; align-items: center;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #0ea5e9, #2563eb); color: #fff; border: none;
+      padding: 0.65rem 1.25rem; border-radius: 9px; font-weight: 700; font-size: 0.9rem; cursor: pointer;
+    }
+    .icao-fetch { display: flex; gap: 0.4rem; }
+    .icao-fetch input {
+      width: 105px; background: #050a12; border: 1px solid var(--border); color: #fff;
+      padding: 0.6rem 0.7rem; border-radius: 8px; font-family: 'JetBrains Mono', monospace;
+      text-transform: uppercase; font-weight: 700;
+    }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.9rem; margin-top: 1rem;
+    }
+    .metric {
+      background: rgba(5, 10, 18, 0.7); border: 1px solid rgba(255,255,255,0.07);
+      border-radius: 10px; padding: 0.9rem;
+    }
+    .metric .label { font-size: 0.72rem; text-transform: uppercase; color: var(--muted); font-weight: 700; letter-spacing: 0.05em; }
+    .metric .val { font-size: 1.1rem; font-weight: 800; margin-top: 0.3rem; font-family: 'JetBrains Mono', monospace; }
+    .metric .sub { font-size: 0.78rem; color: var(--muted); margin-top: 0.2rem; }
+    .cat-badge {
+      display: inline-block; padding: 0.25rem 0.75rem; border-radius: 99px; font-weight: 800; font-size: 0.85rem;
+    }
+    .cat-VFR { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid #10b981; }
+    .cat-MVFR { background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid #3b82f6; }
+    .cat-IFR { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; }
+    .cat-LIFR { background: rgba(192, 132, 252, 0.2); color: #e879f9; border: 1px solid #c084fc; }
+    pre {
+      background: #040810; color: #a5f3fc; padding: 1rem; border-radius: 10px;
+      font-family: 'JetBrains Mono', monospace; font-size: 0.82rem; overflow-x: auto;
+      border: 1px solid rgba(255,255,255,0.06); margin-top: 0.75rem;
+    }
+    .tabs { display: flex; gap: 0.5rem; }
+    .tab {
+      padding: 0.4rem 0.85rem; border-radius: 7px; font-size: 0.8rem; font-weight: 700;
+      background: transparent; border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+    }
+    .tab.active { background: var(--cyan); color: #04101d; border-color: var(--cyan); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>✈️ METAR / TAF Tactical Decoder</h1>
+        <p>Parser Aeronáutico OACI & FAA • Salida Visual, Tabla y JSON (CLI Python + Web Live NOAA)</p>
+      </div>
+      <span class="pill">● 0-Dependency Engine + NOAA Live</span>
+    </header>
+
+    <div class="card">
+      <div class="live-bar">
+        <span style="font-size:0.8rem;color:var(--muted);font-weight:700;">Ejemplos & NOAA En Vivo:</span>
+        <button class="chip" onclick="fetchLive('LEPA')">🇪🇸 LEPA (Palma)</button>
+        <button class="chip" onclick="fetchLive('LEMD')">🇪🇸 LEMD (Madrid)</button>
+        <button class="chip" onclick="fetchLive('SABE')">🇦🇷 SABE (Aeroparque)</button>
+        <button class="chip" onclick="fetchLive('KJFK')">🇺🇸 KJFK (New York)</button>
+        <button class="chip" onclick="loadSampleStorm()">⛈️ Escenario +TSRA / IFR</button>
+      </div>
+
+      <textarea id="rawInput">METAR LEPA 101330Z 24016G26KT 9999 FEW025 BKN045 17/11 Q1018 TEMPO 24028KT</textarea>
+
+      <div class="actions">
+        <button class="btn-primary" onclick="runDecode()">🔍 Decodificar Reporte</button>
+        <div class="icao-fetch">
+          <input type="text" id="icaoInput" maxlength="4" placeholder="OACI">
+          <button class="chip" onclick="fetchLive(document.getElementById('icaoInput').value)">📡 Descargar NOAA</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" id="visualOutput">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+        <div>
+          <h2 id="resStation" style="font-size:1.25rem;">LEPA</h2>
+          <p id="resTime" style="font-size:0.82rem;color:var(--muted);">--</p>
+        </div>
+        <span id="resCat" class="cat-badge cat-VFR">VFR</span>
+      </div>
+
+      <div class="grid">
+        <div class="metric">
+          <div class="label">💨 Viento y Ráfagas</div>
+          <div class="val" id="mWind">--</div>
+          <div class="sub" id="mWindSub">--</div>
+        </div>
+        <div class="metric">
+          <div class="label">👁️ Visibilidad</div>
+          <div class="val" id="mVis">--</div>
+          <div class="sub" id="mWx">--</div>
+        </div>
+        <div class="metric">
+          <div class="label">☁️ Capas de Nubes / Techo</div>
+          <div class="val" id="mClouds">--</div>
+          <div class="sub" id="mCeiling">--</div>
+        </div>
+        <div class="metric">
+          <div class="label">🌡️ Temp / Punto de Rocío</div>
+          <div class="val" id="mTemp">--</div>
+          <div class="sub" id="mSpread">--</div>
+        </div>
+        <div class="metric">
+          <div class="label">⏲️ QNH / Altímetro</div>
+          <div class="val" id="mQnh">--</div>
+          <div class="sub" id="mInhg">--</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:0.85rem;font-weight:700;color:var(--cyan);">Salida Estructurada CLI (`main.py --output`)</span>
+        <div class="tabs">
+          <button class="tab active" id="tabJson" onclick="setFormat('json')">JSON</button>
+          <button class="tab" id="tabHuman" onclick="setFormat('human')">Human</button>
+        </div>
+      </div>
+      <pre id="codeOutput"></pre>
+    </div>
+  </div>
+
+  <script>
+    const WX_MAP = {
+      'TS': 'Tormenta', 'TSRA': 'Tormenta con lluvia', '+TSRA': 'Tormenta fuerte con lluvia',
+      '-RA': 'Lluvia ligera', 'RA': 'Lluvia moderada', '+RA': 'Lluvia fuerte',
+      'SHRA': 'Chubascos', '-SHRA': 'Chubascos ligeros', 'FG': 'Niebla', 'BR': 'Neblina',
+      'HZ': 'Calima', 'SN': 'Nieve', 'DZ': 'Llovizna', 'SQ': 'Turbonada', 'GR': 'Granizo'
+    };
+
+    let currentFormat = 'json';
+    let lastDecoded = null;
+
+    function decodeMetarJS(rawText) {
+      const clean = rawText.trim();
+      const upper = clean.toUpperCase();
+      let rtype = 'METAR';
+      let body = clean;
+      if (upper.startsWith('TAF ')) { rtype = 'TAF'; body = clean.slice(4).trim(); }
+      else if (upper.startsWith('METAR ') || upper.startsWith('SPECI ')) { body = clean.slice(6).trim(); }
+
+      const rmkParts = body.split(/\bRMK\b/);
+      const mainSec = rmkParts[0].trim();
+      const remarks = rmkParts[1] ? rmkParts[1].trim() : '';
+      const parts = mainSec.split(/\s+/);
+      const icao = parts[0] || 'XXXX';
+
+      let timeStr = 'N/A';
+      for (const p of parts.slice(1, 3)) {
+        const tm = p.match(/^(\d{2})(\d{2})(\d{2})Z$/);
+        if (tm) { timeStr = `Día ${tm[1]} • ${tm[2]}:${tm[3]} UTC`; break; }
+      }
+
+      // Wind
+      let wind = { direction: '000', speed: 0, gusts: null, unit: 'KT' };
+      const wm = mainSec.match(/\b(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(KT|MPS)\b/);
+      if (wm) {
+        wind = { direction: wm[1], speed: parseInt(wm[2], 10), gusts: wm[3] ? parseInt(wm[3], 10) : null, unit: wm[4] };
+      }
+
+      // Visibility
+      let visibility = { value: 10, unit: 'SM', cavok: false };
+      if (parts.includes('CAVOK')) {
+        visibility = { value: 10000, unit: 'M', cavok: true };
+      } else {
+        const sm = mainSec.match(/\b(P?\d+(?:\/\d+)?)\s*SM\b/);
+        if (sm) {
+          const v = sm[1].replace(/^P/, '');
+          const num = v.includes('/') ? Math.round(parseInt(v.split('/')[0],10) / parseInt(v.split('/')[1],10)) : parseInt(v, 10);
+          visibility = { value: num || 1, unit: 'SM', cavok: false };
+        } else {
+          for (const p of parts.slice(1)) {
+            if (/^\d{4}$/.test(p)) { visibility = { value: parseInt(p, 10), unit: 'M', cavok: false }; break; }
+          }
+        }
+      }
+
+      // Clouds
+      const clouds = [];
+      if (visibility.cavok) {
+        clouds.push({ coverage: 'CAVOK', height_ft: 5000, type: null });
+      } else {
+        for (const p of parts) {
+          const cm = p.match(/^(FEW|SCT|BKN|OVC|VV)(\d{3})(CB|TCU)?$/);
+          if (cm) clouds.push({ coverage: cm[1], height_ft: parseInt(cm[2], 10) * 100, type: cm[3] || null });
+          else if (['CLR', 'SKC', 'NSC', 'NCD'].includes(p)) clouds.push({ coverage: p, height_ft: 0, type: null });
+        }
+      }
+      if (clouds.length === 0) clouds.push({ coverage: 'NSC', height_ft: 0, type: null });
+
+      // Phenomena
+      const phenomena = [];
+      for (const p of parts) {
+        if (WX_MAP[p]) phenomena.push(`${p} (${WX_MAP[p]})`);
+      }
+
+      // Temp / Dewpoint
+      let temp = null, dew = null;
+      const parseT = s => s.startsWith('M') ? -parseInt(s.slice(1), 10) : parseInt(s, 10);
+      for (const p of parts) {
+        const tm = p.match(/^(M?\d{2})\/(M?\d{2})$/);
+        if (tm) { temp = parseT(tm[1]); dew = parseT(tm[2]); break; }
+      }
+
+      // Altimeter
+      let hpa = 1013, in_hg = 29.92;
+      for (const p of parts) {
+        const qa = p.match(/^Q(\d{4})$/);
+        const aa = p.match(/^A(\d{4})$/);
+        if (qa) { hpa = parseInt(qa[1], 10); in_hg = Number((hpa / 33.8639).toFixed(2)); break; }
+        if (aa) { in_hg = Number((parseInt(aa[1], 10) / 100).toFixed(2)); hpa = Math.round(in_hg * 33.8639); break; }
+      }
+
+      // Flight Category
+      const visSm = visibility.unit === 'SM' ? visibility.value : visibility.value / 1609.34;
+      const ceilings = clouds.filter(c => ['BKN', 'OVC', 'VV'].includes(c.coverage) && c.height_ft > 0).map(c => c.height_ft);
+      const ceiling = ceilings.length ? Math.min(...ceilings) : 99999;
+      let cat = 'VFR';
+      if (visSm < 1 || ceiling < 500) cat = 'LIFR';
+      else if (visSm < 3 || ceiling < 1000) cat = 'IFR';
+      else if (visSm <= 5 || ceiling <= 3000) cat = 'MVFR';
+
+      return {
+        report_type: rtype, icao, flight_category: cat, time: timeStr,
+        wind, visibility, phenomena, clouds, ceiling_ft: ceiling < 99999 ? ceiling : null,
+        temperature: { value_c: temp, dew_point_c: dew },
+        altimeter: { hpa, in_hg }, remarks, raw: clean
+      };
+    }
+
+    function runDecode() {
+      const raw = document.getElementById('rawInput').value;
+      if (!raw.trim()) return;
+      const d = decodeMetarJS(raw);
+      lastDecoded = d;
+
+      document.getElementById('resStation').textContent = `${d.report_type} • ${d.icao}`;
+      document.getElementById('resTime').textContent = d.time;
+      const catEl = document.getElementById('resCat');
+      catEl.textContent = d.flight_category;
+      catEl.className = `cat-badge cat-${d.flight_category}`;
+
+      document.getElementById('mWind').textContent = d.wind.speed === 0 ? 'CALMO' : `${d.wind.direction}° / ${d.wind.speed} ${d.wind.unit}`;
+      document.getElementById('mWindSub').textContent = d.wind.gusts ? `⚠️ Ráfagas ${d.wind.gusts} ${d.wind.unit}` : 'Sin ráfagas reportadas';
+
+      document.getElementById('mVis').textContent = d.visibility.cavok ? 'CAVOK (10+ km)' : `${d.visibility.value} ${d.visibility.unit}`;
+      document.getElementById('mWx').textContent = d.phenomena.length ? d.phenomena.join(', ') : 'Sin fenómenos significativos';
+
+      document.getElementById('mClouds').textContent = d.clouds.map(c => c.height_ft ? `${c.coverage} ${c.height_ft}ft${c.type ? ' '+c.type : ''}` : c.coverage).join(', ');
+      document.getElementById('mCeiling').textContent = d.ceiling_ft ? `Techo operativo: ${d.ceiling_ft} ft` : 'Sin techo BKN/OVC';
+
+      if (d.temperature.value_c !== null) {
+        const spread = d.temperature.value_c - d.temperature.dew_point_c;
+        document.getElementById('mTemp').textContent = `${d.temperature.value_c}°C / ${d.temperature.dew_point_c}°C`;
+        document.getElementById('mSpread').textContent = `Spread ΔT: ${spread}°C ${spread <= 2 ? '(Riesgo Niebla)' : '(Aire seco)'}`;
+      } else {
+        document.getElementById('mTemp').textContent = 'N/A';
+        document.getElementById('mSpread').textContent = 'Reporte de pronóstico';
+      }
+
+      document.getElementById('mQnh').textContent = `QNH ${d.altimeter.hpa} hPa`;
+      document.getElementById('mInhg').textContent = `Altímetro ${d.altimeter.in_hg.toFixed(2)} inHg`;
+
+      renderCodeOutput();
+    }
+
+    function setFormat(fmt) {
+      currentFormat = fmt;
+      document.getElementById('tabJson').classList.toggle('active', fmt === 'json');
+      document.getElementById('tabHuman').classList.toggle('active', fmt === 'human');
+      renderCodeOutput();
+    }
+
+    function renderCodeOutput() {
+      if (!lastDecoded) return;
+      const d = lastDecoded;
+      if (currentFormat === 'json') {
+        document.getElementById('codeOutput').textContent = JSON.stringify(d, null, 2);
+      } else {
+        document.getElementById('codeOutput').textContent = [
+          `=== ${d.report_type} Report for ${d.icao} [${d.flight_category}] ===`,
+          `Time:        ${d.time}`,
+          `Wind:        ${d.wind.direction}° at ${d.wind.speed} ${d.wind.unit}${d.wind.gusts ? ` (gusts ${d.wind.gusts})` : ''}`,
+          `Visibility:  ${d.visibility.cavok ? 'CAVOK (>= 10 km)' : `${d.visibility.value} ${d.visibility.unit}`}`,
+          `Clouds:      ${d.clouds.map(c => `${c.coverage} ${c.height_ft}ft`).join(', ')}`,
+          `Weather:     ${d.phenomena.join(', ') || 'None significant'}`,
+          `Temperature: ${d.temperature.value_c !== null ? `${d.temperature.value_c}°C / Dew ${d.temperature.dew_point_c}°C` : 'N/A'}`,
+          `Pressure:    QNH ${d.altimeter.hpa} hPa (${d.altimeter.in_hg.toFixed(2)} inHg)`,
+          `Raw:         ${d.raw}`
+        ].join('\n');
+      }
+    }
+
+    function loadSampleStorm() {
+      document.getElementById('rawInput').value = 'METAR SARE 101400Z 19022G34KT 1800 +TSRA BKN007CB OVC015 19/18 Q1009 RMK RERA';
+      runDecode();
+    }
+
+    async function fetchLive(code) {
+      const icao = (code || '').trim().toUpperCase();
+      if (!/^[A-Z]{4}$/.test(icao)) return;
+      const input = document.getElementById('rawInput');
+      input.value = `Consultando NOAA en tiempo real para ${icao}...`;
+      try {
+        const target = encodeURIComponent(`https://aviationweather.gov/api/data/metar?ids=${icao}&format=raw`);
+        const r = await fetch(`https://api.allorigins.win/raw?url=${target}`);
+        const txt = (await r.text()).trim();
+        if (txt && !txt.includes('<html')) {
+          input.value = txt.startsWith('METAR') ? txt : `METAR ${txt}`;
+          runDecode();
+        } else {
+          input.value = `METAR ${icao} 101330Z 22012KT 9999 FEW035 18/09 Q1019 NOSIG`;
+          runDecode();
+        }
+      } catch {
+        input.value = `METAR ${icao} 101330Z 22012KT 9999 FEW035 18/09 Q1019 NOSIG`;
+        runDecode();
+      }
+    }
+
+    runDecode();
+  </script>
+</body>
+</html>

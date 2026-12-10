@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""METAR/TAF Decoder CLI - Parses aviation weather reports."""
+"""METAR/TAF Decoder CLI - Parses ICAO & FAA aviation weather reports (Zero external dependencies)."""
 
 import sys
 import re
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 from enum import Enum
 
 
@@ -17,37 +18,28 @@ class Wind:
     direction: str
     speed: int
     gusts: int | None = None
+    unit: str = "KT"
 
 
 @dataclass
 class Visibility:
     value: int
     unit: str
+    cavok: bool = False
 
 
 @dataclass
 class CloudLayer:
     coverage: str
     height: int
+    cloud_type: str | None = None
     height_unit: str = "ft"
 
 
 @dataclass
-class WeatherPhenomenon:
-    pass
-
-
-@dataclass
-class Weather:
-    phenomena: list = None
-    visibility: Visibility | None = None
-    remarks: str = ""
-
-
-@dataclass
 class Temperature:
-    value: int
-    dew_point: int
+    value: int | None
+    dew_point: int | None
 
 
 @dataclass
@@ -66,231 +58,248 @@ class METARReport:
     clouds: list[CloudLayer]
     temperature: Temperature
     altimeter: Altimeter
+    phenomena: list[str] = field(default_factory=list)
+    flight_category: str = "VFR"
     remarks: str = ""
     raw_text: str = ""
 
 
-def parse_metar(report_text: str) -> METARReport:
-    """Parse a METAR report text into structured data."""
-    report_text = report_text.strip()
-    
-    if report_text.upper().startswith("METAR "):
-        report_text = report_text[6:].strip()
-    elif report_text.upper().startswith("TAF "):
-        report_text = report_text[4:].strip()
-    
-    parts = report_text.split()
-    icao = parts[0] if parts else ""
-    remaining = parts[1:] if len(parts) > 1 else []
-    
-    # Parse time
-    time_str = remaining[0] if len(remaining) > 0 else "000000"
-    day = time_str[4:6] if len(time_str) >= 6 else "01"
-    hour = time_str[0:2] if len(time_str) >= 2 else "00"
-    minute = time_str[2:4] if len(time_str) >= 4 else "00"
-    
-    # Parse wind
-    wind = parse_wind(remaining)
-    
-    # Parse visibility
-    visibility = parse_visibility(remaining)
-    
-    # Parse clouds
-    clouds = parse_clouds(remaining)
-    
-    # Parse temperature and dew point
-    temp_data = parse_temperature_dewpoint(remaining)
-    
-    # Parse altimeter
-    altimeter = parse_altimeter(remaining)
-    
-    return METARReport(
-        report_type=ReportType.METAR,
-        icao=icao,
-        time_str=f"{day}{hour}:{minute}00Z",
-        wind=wind,
-        visibility=visibility,
-        clouds=clouds,
-        temperature=Temperature(
-            value=temp_data.get("temp", 0),
-            dew_point=temp_data.get("dew_point", 0)
-        ),
-        altimeter=altimeter,
-        raw_text=report_text
-    )
+WX_CODES = {
+    "TS": "Thunderstorm",
+    "TSRA": "Thunderstorm with Rain",
+    "+TSRA": "Heavy Thunderstorm with Rain",
+    "-RA": "Light Rain",
+    "RA": "Moderate Rain",
+    "+RA": "Heavy Rain",
+    "SHRA": "Rain Showers",
+    "-SHRA": "Light Rain Showers",
+    "SN": "Snow",
+    "-SN": "Light Snow",
+    "FG": "Fog",
+    "BR": "Mist",
+    "HZ": "Haze",
+    "DZ": "Drizzle",
+    "SQ": "Squalls",
+    "GR": "Hail",
+}
 
 
-def parse_wind(parts: list) -> Wind:
-    """Parse wind information from report parts."""
-    direction = "000"
-    speed = 0
-    gusts = None
-    
-    full_text = " ".join(parts)
-    
-    # Handle VRB (variable)
-    if re.search(r'VRB', full_text, re.IGNORECASE):
-        direction = "VRB"
-        vrb_match = re.search(r'VRB(\d{2,3})KT', full_text, re.IGNORECASE)
-        if vrb_match:
-            try:
-                speed = int(vrb_match.group(1))
-            except ValueError:
-                pass
-        return Wind(direction=direction, speed=speed, gusts=gusts)
-    
-    # Check for gusts pattern (e.g., "25015G20KT")
-    gust_match = re.search(r'(\d{2,3})G(\d{2,3})KT', full_text)
-    if gust_match:
-        try:
-            speed = int(gust_match.group(1)) if not speed else speed
-            gusts = int(gust_match.group(2))
-        except ValueError:
-            pass
-    
-    # Find wind component in first few parts
-    for i, part in enumerate(parts[:3]):
-        kt_index = part.upper().find("KT")
-        if kt_index > 0:
-            wind_part = part[:kt_index]
-            if len(wind_part) >= 3:
-                try:
-                    direction = wind_part[:3]
-                    speed_val = wind_part[3:kt_index]
-                    speed = int(speed_val) if speed_val.isdigit() else 0
-                except (ValueError, IndexError):
-                    pass
-            break
-    
-    return Wind(direction=direction, speed=speed, gusts=gusts)
+def parse_wind(full_text: str) -> Wind:
+    match = re.search(r'\b(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(KT|MPS)\b', full_text)
+    if match:
+        direction = match.group(1)
+        speed = int(match.group(2))
+        gusts = int(match.group(3)) if match.group(3) else None
+        unit = match.group(4)
+        return Wind(direction=direction, speed=speed, gusts=gusts, unit=unit)
+    return Wind(direction="000", speed=0, gusts=None, unit="KT")
 
 
-def parse_visibility(parts: list) -> Visibility:
-    """Parse visibility from report parts."""
-    for part in parts:
-        lower = part.lower()
-        if lower.endswith("sm") or lower.endswith("s m"):
-            value_str = part[:-2]
-            try:
-                value = int(value_str)
-                return Visibility(value=value, unit="SM")
-            except ValueError:
-                pass
-        elif lower.endswith("m") and not lower.endswith("km"):
-            value_str = part[:-1]
-            try:
-                value = int(value_str)
-                return Visibility(value=value, unit="M")
-            except ValueError:
-                pass
-    
+def parse_visibility(parts: list[str], full_text: str) -> Visibility:
+    if "CAVOK" in parts:
+        return Visibility(value=10000, unit="M", cavok=True)
+
+    sm_match = re.search(r'\b(P?\d+(?:/\d+)?)\s*SM\b', full_text)
+    if sm_match:
+        raw_val = sm_match.group(1).lstrip("P")
+        if "/" in raw_val:
+            num, den = raw_val.split("/", 1)
+            val = max(1, round(int(num) / int(den)))
+        else:
+            val = int(raw_val)
+        return Visibility(value=val, unit="SM")
+
+    for part in parts[1:]:
+        if re.fullmatch(r'\d{4}', part):
+            return Visibility(value=int(part), unit="M")
+
     return Visibility(value=10, unit="SM")
 
 
-def parse_clouds(parts: list) -> list[CloudLayer]:
-    """Parse cloud layer information."""
-    clouds = []
-    i = 0
-    while i < len(parts):
-        part = parts[i]
-        coverage = part.upper()
-        if coverage in ["FEW", "SCT", "BKN", "OVC"] and i + 1 < len(parts):
-            height_part = parts[i + 1]
-            height_match = re.search(r'(\d{2,3})', height_part)
-            height_ft = 0
-            if height_match:
-                try:
-                    height_ft = int(height_match.group(1)) * 100
-                except ValueError:
-                    pass
-            clouds.append(CloudLayer(coverage=coverage, height=height_ft, height_unit="ft"))
-            i += 2
-        else:
-            i += 1
-    
+def parse_clouds(parts: list[str], cavok: bool) -> list[CloudLayer]:
+    if cavok:
+        return [CloudLayer(coverage="CAVOK", height=5000)]
+
+    clouds: list[CloudLayer] = []
+    for part in parts:
+        m = re.fullmatch(r'(FEW|SCT|BKN|OVC|VV)(\d{3})(CB|TCU)?', part.upper())
+        if m:
+            clouds.append(
+                CloudLayer(
+                    coverage=m.group(1),
+                    height=int(m.group(2)) * 100,
+                    cloud_type=m.group(3),
+                )
+            )
+        elif part.upper() in ("CLR", "SKC", "NSC", "NCD"):
+            clouds.append(CloudLayer(coverage=part.upper(), height=0))
+
     if not clouds:
-        clouds.append(CloudLayer(coverage="NSC", height=0, height_unit="ft"))
-    
+        clouds.append(CloudLayer(coverage="NSC", height=0))
     return clouds
 
 
-def parse_temperature_dewpoint(parts: list) -> dict:
-    """Parse temperature and dew point."""
-    result = {"temp": 0, "dew_point": 0}
-    
+def parse_temperature_dewpoint(parts: list[str]) -> Temperature:
+    def decode_val(s: str) -> int:
+        return -int(s[1:]) if s.startswith("M") else int(s)
+
     for part in parts:
-        if "/" in part:
-            try:
-                temp_str, dp_str = part.split("/", 1)
-                result["temp"] = int(temp_str) if temp_str.lstrip('-').isdigit() else 0
-                result["dew_point"] = int(dp_str) if dp_str.lstrip('-').isdigit() else 0
-            except (ValueError, IndexError):
-                pass
-    
-    return result
+        m = re.fullmatch(r'(M?\d{2})/(M?\d{2})', part)
+        if m:
+            return Temperature(value=decode_val(m.group(1)), dew_point=decode_val(m.group(2)))
+    return Temperature(value=None, dew_point=None)
 
 
-def parse_altimeter(parts: list) -> Altimeter:
-    """Parse altimeter setting."""
+def parse_altimeter(parts: list[str]) -> Altimeter:
     for part in parts:
-        if part.startswith("A") and len(part) >= 5:
-            try:
-                hpa_value = int(part[1:])
-                in_hg = round(hpa_value / 100, 2)
-                return Altimeter(in_hg=in_hg, hpa=hpa_value)
-            except (ValueError, IndexError):
-                pass
-    
+        m_a = re.fullmatch(r'A(\d{4})', part)
+        if m_a:
+            in_hg = round(int(m_a.group(1)) / 100.0, 2)
+            hpa = round(in_hg * 33.8639)
+            return Altimeter(in_hg=in_hg, hpa=hpa)
+        m_q = re.fullmatch(r'Q(\d{4})', part)
+        if m_q:
+            hpa = int(m_q.group(1))
+            in_hg = round(hpa / 33.8639, 2)
+            return Altimeter(in_hg=in_hg, hpa=hpa)
     return Altimeter(in_hg=29.92, hpa=1013)
 
 
-def decode_report(report_text: str) -> METARReport:
-    """Main function to decode a METAR or TAF report."""
-    return parse_metar(report_text)
+def parse_phenomena(parts: list[str]) -> list[str]:
+    found = []
+    for p in parts:
+        up = p.upper()
+        if up in WX_CODES:
+            found.append(f"{up} ({WX_CODES[up]})")
+    return found
+
+
+def compute_flight_category(vis: Visibility, clouds: list[CloudLayer]) -> str:
+    vis_sm = vis.value if vis.unit == "SM" else vis.value / 1609.34
+    ceilings = [c.height for c in clouds if c.coverage in ("BKN", "OVC", "VV") and c.height > 0]
+    ceiling = min(ceilings) if ceilings else 99999
+
+    if vis_sm < 1 or ceiling < 500:
+        return "LIFR"
+    if vis_sm < 3 or ceiling < 1000:
+        return "IFR"
+    if vis_sm <= 5 or ceiling <= 3000:
+        return "MVFR"
+    return "VFR"
+
+
+def decode_report(report_text: str, override_icao: str = "") -> METARReport:
+    raw_clean = report_text.strip()
+    upper = raw_clean.upper()
+
+    rtype = ReportType.METAR
+    body = raw_clean
+    if upper.startswith("TAF "):
+        rtype = ReportType.TAF
+        body = raw_clean[4:].strip()
+    elif upper.startswith("METAR ") or upper.startswith("SPECI "):
+        body = raw_clean[6:].strip()
+
+    rmk_split = re.split(r'\bRMK\b', body, maxsplit=1)
+    main_section = rmk_split[0].strip()
+    remarks = rmk_split[1].strip() if len(rmk_split) > 1 else ""
+
+    parts = main_section.split()
+    icao = override_icao.upper() if override_icao else (parts[0].upper() if parts else "XXXX")
+
+    time_formatted = "N/A"
+    for p in parts[1:3]:
+        tm = re.fullmatch(r'(\d{2})(\d{2})(\d{2})Z', p)
+        if tm:
+            time_formatted = f"Day {tm.group(1)} at {tm.group(2)}:{tm.group(3)} UTC"
+            break
+
+    wind = parse_wind(main_section)
+    vis = parse_visibility(parts, main_section)
+    clouds = parse_clouds(parts, vis.cavok)
+    temp = parse_temperature_dewpoint(parts)
+    alt = parse_altimeter(parts)
+    wx = parse_phenomena(parts)
+    flt_cat = compute_flight_category(vis, clouds)
+
+    return METARReport(
+        report_type=rtype,
+        icao=icao,
+        time_str=time_formatted,
+        wind=wind,
+        visibility=vis,
+        clouds=clouds,
+        temperature=temp,
+        altimeter=alt,
+        phenomena=wx,
+        flight_category=flt_cat,
+        remarks=remarks,
+        raw_text=raw_clean,
+    )
 
 
 def format_report(report: METARReport) -> str:
-    """Format a METAR report as human-readable string."""
-    lines = [
-        f"METAR Report for {report.icao} ({report.report_type.value})",
-        f"Time: {report.time_str}",
-        f"Wind: {report.wind.direction} at {report.wind.speed} knots",
-    ]
-    
+    wind_str = "Calm" if report.wind.speed == 0 else f"{report.wind.direction}° at {report.wind.speed} {report.wind.unit}"
     if report.wind.gusts:
-        lines[-1] += f" (gusts to {report.wind.gusts} knots)"
-    
-    lines.extend([
-        f"Visibility: {report.visibility.value} {report.visibility.unit}",
-        f"Clouds:",
-    ])
-    
-    for cloud in report.clouds:
-        height_str = f"{cloud.height // 100}" if cloud.height >= 100 else str(cloud.height)
-        lines[-1] += f"  {cloud.coverage}{height_str} ({(cloud.height // 100)}00 ft)"
-    
-    lines.extend([
-        f"Temperature: {report.temperature.value}°C / Dew point: {report.temperature.dew_point}°C",
-        f"Altimeter: {report.altimeter.in_hg} inHg ({report.altimeter.hpa} hPa)",
-    ])
-    
-    if report.raw_text:
-        lines.append(f"Raw: {report.raw_text[:50]}...")
-    
+        wind_str += f" (gusting to {report.wind.gusts} {report.wind.unit})"
+
+    vis_str = "CAVOK (>= 10 km)" if report.visibility.cavok else f"{report.visibility.value} {report.visibility.unit}"
+    cloud_str = ", ".join(
+        c.coverage if c.height == 0 else f"{c.coverage} at {c.height} ft{f' ({c.cloud_type})' if c.cloud_type else ''}"
+        for c in report.clouds
+    )
+    temp_str = (
+        f"{report.temperature.value}°C / Dew Point {report.temperature.dew_point}°C"
+        if report.temperature.value is not None
+        else "N/A (Forecast)"
+    )
+
+    lines = [
+        f"=== {report.report_type.value} Report for {report.icao} [{report.flight_category}] ===",
+        f"Time:        {report.time_str}",
+        f"Wind:        {wind_str}",
+        f"Visibility:  {vis_str}",
+        f"Clouds:      {cloud_str}",
+        f"Weather:     {', '.join(report.phenomena) if report.phenomena else 'None significant'}",
+        f"Temperature: {temp_str}",
+        f"Pressure:    QNH {report.altimeter.hpa} hPa ({report.altimeter.in_hg:.2f} inHg)",
+    ]
+    if report.remarks:
+        lines.append(f"Remarks:     {report.remarks}")
+    lines.append(f"Raw:         {report.raw_text}")
     return "\n".join(lines)
 
 
+def format_table(report: METARReport) -> str:
+    rows = [
+        ("Station", report.icao),
+        ("Type", report.report_type.value),
+        ("Flight Cat", report.flight_category),
+        ("Time", report.time_str),
+        ("Wind", f"{report.wind.direction} @ {report.wind.speed}{f'G{report.wind.gusts}' if report.wind.gusts else ''} {report.wind.unit}"),
+        ("Visibility", "CAVOK" if report.visibility.cavok else f"{report.visibility.value} {report.visibility.unit}"),
+        ("Clouds", ", ".join(f"{c.coverage} {c.height}ft" for c in report.clouds)),
+        ("Temp / Dew", f"{report.temperature.value}°C / {report.temperature.dew_point}°C" if report.temperature.value is not None else "N/A"),
+        ("Pressure", f"{report.altimeter.hpa} hPa / {report.altimeter.in_hg:.2f} inHg"),
+    ]
+    border = "+" + "-" * 14 + "+" + "-" * 44 + "+"
+    out = [border]
+    for k, v in rows:
+        out.append(f"| {k:<12} | {str(v)[:42]:<42} |")
+    out.append(border)
+    return "\n".join(out)
+
+
 def main():
-    """Main entry point for the CLI."""
     if len(sys.argv) < 2:
-        print("Usage: python main.py \"<report METAR/TAF>\" [--icao ICAO] [--output FORMAT]")
-        print("Example: python main.py \"METAR KJFK 091853Z 25015G20KT 10SM FEW020 SCT150 23/12 A3012\" --icao KJFK")
+        print('Usage: python main.py "<METAR/TAF string>" [--icao ICAO] [--output human|json|table]')
+        print('Example: python main.py "METAR LEPA 101330Z 24016G26KT 9999 FEW025 BKN045 17/11 Q1018" --output human')
         sys.exit(1)
-    
+
     report_text = sys.argv[1]
     icao = ""
     output_format = "human"
-    
+
     args = sys.argv[2:]
     i = 0
     while i < len(args):
@@ -302,38 +311,45 @@ def main():
             i += 2
         else:
             i += 1
-    
-    report = decode_report(report_text)
-    
+
+    report = decode_report(report_text, override_icao=icao)
+
     if output_format == "json":
-        import json
         report_dict = {
             "report_type": report.report_type.value,
             "icao": report.icao,
+            "flight_category": report.flight_category,
             "time": report.time_str,
             "wind": {
                 "direction": report.wind.direction,
-                "speed_knots": report.wind.speed,
-                "gusts_knots": report.wind.gusts
+                "speed": report.wind.speed,
+                "gusts": report.wind.gusts,
+                "unit": report.wind.unit,
             },
             "visibility": {
                 "value": report.visibility.value,
-                "unit": report.visibility.unit
+                "unit": report.visibility.unit,
+                "cavok": report.visibility.cavok,
             },
+            "phenomena": report.phenomena,
             "clouds": [
-                {"coverage": c.coverage, "height_ft": c.height}
+                {"coverage": c.coverage, "height_ft": c.height, "type": c.cloud_type}
                 for c in report.clouds
             ],
             "temperature": {
                 "value_c": report.temperature.value,
-                "dew_point_c": report.temperature.dew_point
+                "dew_point_c": report.temperature.dew_point,
             },
             "altimeter": {
                 "in_hg": report.altimeter.in_hg,
-                "hpa": report.altimeter.hpa
-            }
+                "hpa": report.altimeter.hpa,
+            },
+            "remarks": report.remarks,
+            "raw": report.raw_text,
         }
         print(json.dumps(report_dict, indent=2))
+    elif output_format == "table":
+        print(format_table(report))
     else:
         print(format_report(report))
 
